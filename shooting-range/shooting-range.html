@@ -1,0 +1,961 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Shooting Range - Target Practice</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #0a0a14;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    height: 100vh;
+    overflow: hidden;
+    font-family: 'Courier New', monospace;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  #game-wrapper {
+    position: relative;
+    width: 900px;
+    height: 600px;
+    max-width: 100vw;
+    max-height: 100vh;
+    aspect-ratio: 3/2;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    cursor: crosshair;
+    border: 2px solid #2a2a4a;
+  }
+  #ui-layer {
+    position: absolute;
+    top: 0; left: 0; right: 0; bottom: 0;
+    pointer-events: none;
+  }
+  #score-display {
+    position: absolute;
+    top: 20px; left: 30px;
+    color: #ecf0f1;
+    font-size: 22px;
+    letter-spacing: 2px;
+  }
+  #combo-display {
+    position: absolute;
+    top: 20px; right: 30px;
+    color: #f39c12;
+    font-size: 20px;
+    font-weight: bold;
+    letter-spacing: 1px;
+    opacity: 0;
+    transition: opacity 0.15s;
+  }
+  #combo-display.visible { opacity: 1; }
+  #timer-display {
+    position: absolute;
+    top: 20px; left: 50%;
+    transform: translateX(-50%);
+    color: #ecf0f1;
+    font-size: 24px;
+    letter-spacing: 3px;
+  }
+  #timer-display.urgent { color: #e74c3c; animation: pulse 0.5s infinite; }
+  @keyframes pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.4; }
+  }
+  #ammo-panel {
+    position: absolute;
+    bottom: 35px; left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    gap: 10px;
+    align-items: center;
+  }
+  .bullet-dot {
+    width: 16px; height: 16px;
+    border-radius: 50%;
+    border: 2px solid #7f8c8d;
+    background: transparent;
+    transition: all 0.2s;
+  }
+  .bullet-dot.loaded {
+    background: #f1c40f;
+    border-color: #f1c40f;
+    box-shadow: 0 0 6px #f1c40f55;
+  }
+  .bullet-dot.spent {
+    background: transparent;
+    border-color: #555;
+  }
+  #reload-hint {
+    position: absolute;
+    bottom: 15px; left: 50%;
+    transform: translateX(-50%);
+    color: #555;
+    font-size: 12px;
+    letter-spacing: 1px;
+    opacity: 0;
+    transition: opacity 0.3s;
+  }
+  #reload-hint.visible { opacity: 1; }
+  #accuracy-display {
+    position: absolute;
+    bottom: 25px; left: 30px;
+    color: #7f8c8d;
+    font-size: 13px;
+    letter-spacing: 1px;
+  }
+  #round-display {
+    position: absolute;
+    top: 55px; left: 50%;
+    transform: translateX(-50%);
+    color: #555;
+    font-size: 12px;
+    letter-spacing: 2px;
+    text-transform: uppercase;
+  }
+  #message-center {
+    position: absolute;
+    top: 50%; left: 50%;
+    transform: translate(-50%, -50%);
+    color: #ecf0f1;
+    font-size: 32px;
+    letter-spacing: 3px;
+    text-align: center;
+    opacity: 0;
+    transition: opacity 0.3s;
+    pointer-events: none;
+  }
+  #message-center.visible { opacity: 1; pointer-events: auto; }
+  #message-center button {
+    display: block;
+    margin: 18px auto 0;
+    padding: 10px 30px;
+    font-family: inherit;
+    font-size: 16px;
+    letter-spacing: 2px;
+    background: transparent;
+    color: #ecf0f1;
+    border: 2px solid #ecf0f1;
+    cursor: pointer;
+    transition: all 0.2s;
+    pointer-events: auto;
+  }
+  #message-center button:hover {
+    background: #ecf0f1;
+    color: #0a0a14;
+  }
+</style>
+</head>
+<body>
+<div id="game-wrapper">
+  <canvas id="gc" width="900" height="600"></canvas>
+  <div id="ui-layer">
+    <div id="score-display">SCORE: 0</div>
+    <div id="combo-display"></div>
+    <div id="timer-display">0:45</div>
+    <div id="round-display">ROUND 1</div>
+    <div id="ammo-panel"></div>
+    <div id="reload-hint">PRESS R TO RELOAD</div>
+    <div id="accuracy-display">ACC: --</div>
+    <div id="message-center"></div>
+  </div>
+</div>
+
+<script>
+// Shooting Range Game
+const canvas = document.getElementById('gc');
+const ctx = canvas.getContext('2d');
+const W = 900, H = 600;
+
+const $score = document.getElementById('score-display');
+const $combo = document.getElementById('combo-display');
+const $timer = document.getElementById('timer-display');
+const $round = document.getElementById('round-display');
+const $ammo = document.getElementById('ammo-panel');
+const $reload = document.getElementById('reload-hint');
+const $acc = document.getElementById('accuracy-display');
+const $msg = document.getElementById('message-center');
+
+// Audio Engine
+let audioCtx = null;
+function initAudio() {
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+}
+
+function playTone(freq, duration, type, vol, rampDown) {
+  if (!audioCtx) return;
+  try {
+    const t = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = type || 'sine';
+    osc.frequency.setValueAtTime(freq, t);
+    gain.gain.setValueAtTime(vol || 0.12, t);
+    if (rampDown) gain.gain.exponentialRampToValueAtTime(0.001, t + duration);
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start(t);
+    osc.stop(t + duration);
+  } catch(e) {}
+}
+
+function playNoise(duration, vol) {
+  if (!audioCtx) return;
+  try {
+    const t = audioCtx.currentTime;
+    const buf = audioCtx.createBuffer(1, audioCtx.sampleRate * duration, audioCtx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1);
+    const src = audioCtx.createBufferSource();
+    src.buffer = buf;
+    const gain = audioCtx.createGain();
+    gain.gain.setValueAtTime(vol || 0.08, t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + duration);
+    const filter = audioCtx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(3000, t);
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(audioCtx.destination);
+    src.start(t);
+  } catch(e) {}
+}
+
+function sfxShoot() { playNoise(0.12, 0.10); playTone(120, 0.06, 'square', 0.06, true); }
+function sfxHit() { playTone(900, 0.06, 'square', 0.07, true); playTone(1200, 0.04, 'sine', 0.05, true); }
+function sfxBonus() { playTone(600, 0.05, 'sine', 0.08); playTone(900, 0.05, 'sine', 0.08); playTone(1200, 0.08, 'sine', 0.08); }
+function sfxPenalty() { playTone(200, 0.15, 'sawtooth', 0.10, true); }
+function sfxReload() { playTone(300, 0.04, 'square', 0.05); setTimeout(() => playTone(500, 0.04, 'square', 0.06), 120); }
+function sfxCombo(level) { playTone(400 + level * 100, 0.06, 'sine', 0.06); }
+function sfxRoundStart() { playTone(400, 0.1, 'sine', 0.08); setTimeout(() => playTone(600, 0.1, 'sine', 0.08), 100); setTimeout(() => playTone(800, 0.15, 'sine', 0.08), 200); }
+function sfxMiss() { playTone(80, 0.12, 'sine', 0.06, true); }
+
+// Game State
+const G = {
+  state: 'title',
+  score: 0,
+  comboCount: 0,
+  comboMult: 1,
+  maxCombo: 0,
+  ammo: 6,
+  maxAmmo: 6,
+  reloading: false,
+  reloadTimer: 0,
+  reloadDuration: 0.9,
+  round: 1,
+  maxRounds: 5,
+  roundTime: 45,
+  roundTimer: 0,
+  totalShots: 0,
+  totalHits: 0,
+  roundShots: 0,
+  roundHits: 0,
+  targets: [],
+  particles: [],
+  popups: [],
+  shakeAmount: 0,
+  shakeDecay: 0.85,
+  mouseX: W / 2,
+  mouseY: H / 2,
+  spawnTimer: 0,
+  spawnInterval: 1.6,
+  maxTargets: 3,
+  flashAlpha: 0,
+};
+
+// Target Class
+class Target {
+  constructor(x, y, radius, type) {
+    this.x = x;
+    this.y = y;
+    this.radius = radius;
+    this.type = type;
+    this.alive = true;
+    this.scale = 0;
+    this.lifetime = this._baseLifetime();
+    this.age = 0;
+    this.vx = 0;
+    this.moveRange = 0;
+    this.baseX = x;
+    if (type === 'moving') {
+      this.vx = (Math.random() > 0.5 ? 1 : -1) * (40 + Math.random() * 60);
+      this.moveRange = 50 + Math.random() * 80;
+    }
+    this.points = type === 'standard' ? 10 : type === 'moving' ? 20 : type === 'bonus' ? 50 : -30;
+    this.color = type === 'standard' ? '#e74c3c' : type === 'moving' ? '#3498db' : type === 'bonus' ? '#f39c12' : '#ecf0f1';
+    this.ringColor = type === 'standard' ? '#c0392b' : type === 'moving' ? '#2980b9' : type === 'bonus' ? '#e67e22' : '#e74c3c';
+    this.centerColor = type === 'penalty' ? '#e74c3c' : '#ecf0f1';
+  }
+
+  _baseLifetime() {
+    switch (this.type) {
+      case 'bonus': return 2.0 + Math.random() * 0.5;
+      case 'penalty': return 3.0 + Math.random() * 0.5;
+      case 'moving': return 4.5 + Math.random() * 1.0;
+      default: return 3.5 + Math.random() * 1.0;
+    }
+  }
+
+  update(dt) {
+    this.age += dt;
+    if (this.alive) {
+      this.scale = Math.min(1, this.scale + dt * 8);
+    } else {
+      this.scale = Math.max(0, this.scale - dt * 15);
+    }
+    if (this.type === 'moving' && this.alive) {
+      this.x += this.vx * dt;
+      if (this.x > this.baseX + this.moveRange) { this.x = this.baseX + this.moveRange; this.vx *= -1; }
+      if (this.x < this.baseX - this.moveRange) { this.x = this.baseX - this.moveRange; this.vx *= -1; }
+    }
+    if (this.alive && this.age >= this.lifetime) {
+      this.die(false);
+    }
+    if (!this.alive && this.scale <= 0.01) return false;
+    return true;
+  }
+
+  die(wasShot) {
+    if (!this.alive) return;
+    this.alive = false;
+    if (wasShot) {
+      for (let i = 0; i < 14; i++) {
+        const angle = Math.random() * Math.PI * 2;
+        const speed = 80 + Math.random() * 200;
+        G.particles.push(new Particle(this.x, this.y, angle, speed, this.color, 0.35));
+      }
+    }
+  }
+
+  draw(ctx) {
+    if (this.scale <= 0.01) return;
+    const r = this.radius * this.scale;
+    const x = this.x;
+    const y = this.y;
+
+    if (this.type === 'penalty') {
+      ctx.strokeStyle = this.color;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = this.ringColor;
+      ctx.lineWidth = 2.5;
+      const arm = r * 0.6;
+      ctx.beginPath();
+      ctx.moveTo(x - arm, y - arm);
+      ctx.lineTo(x + arm, y + arm);
+      ctx.moveTo(x + arm, y - arm);
+      ctx.lineTo(x - arm, y + arm);
+      ctx.stroke();
+    } else {
+      const rings = this.type === 'bonus' ? 2 : 3;
+      for (let i = rings; i >= 0; i--) {
+        const ringR = r * ((i + 1) / (rings + 1));
+        ctx.beginPath();
+        ctx.arc(x, y, ringR, 0, Math.PI * 2);
+        if (i === 0) {
+          ctx.fillStyle = this.centerColor;
+          ctx.fill();
+        } else {
+          ctx.fillStyle = i % 2 === 0 ? this.color : this.ringColor;
+          ctx.fill();
+        }
+      }
+      ctx.strokeStyle = this.ringColor;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+
+  hitTest(mx, my) {
+    const dx = mx - this.x;
+    const dy = my - this.y;
+    return Math.sqrt(dx * dx + dy * dy) <= this.radius * this.scale;
+  }
+}
+
+// Particle Class
+class Particle {
+  constructor(x, y, angle, speed, color, life) {
+    this.x = x;
+    this.y = y;
+    this.vx = Math.cos(angle) * speed;
+    this.vy = Math.sin(angle) * speed;
+    this.color = color;
+    this.life = life;
+    this.maxLife = life;
+    this.radius = 2 + Math.random() * 3;
+  }
+
+  update(dt) {
+    this.x += this.vx * dt;
+    this.y += this.vy * dt;
+    this.vx *= 0.96;
+    this.vy *= 0.96;
+    this.life -= dt;
+    return this.life > 0;
+  }
+
+  draw(ctx) {
+    const alpha = Math.max(0, this.life / this.maxLife);
+    ctx.fillStyle = this.color;
+    ctx.globalAlpha = alpha;
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+}
+
+// Popup Class
+class Popup {
+  constructor(x, y, text, color, life) {
+    this.x = x;
+    this.y = y;
+    this.text = text;
+    this.color = color;
+    this.life = life;
+    this.maxLife = life;
+  }
+
+  update(dt) {
+    this.y -= 60 * dt;
+    this.life -= dt;
+    return this.life > 0;
+  }
+
+  draw(ctx) {
+    const alpha = Math.max(0, this.life / this.maxLife);
+    ctx.fillStyle = this.color;
+    ctx.globalAlpha = alpha;
+    ctx.font = 'bold 16px "Courier New", monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(this.text, this.x, this.y);
+    ctx.globalAlpha = 1;
+  }
+}
+
+// Scene Rendering
+function drawScene() {
+  // Ceiling
+  ctx.fillStyle = '#141428';
+  ctx.beginPath();
+  ctx.moveTo(0, 0); ctx.lineTo(W, 0); ctx.lineTo(700, 150); ctx.lineTo(200, 150);
+  ctx.fill();
+
+  // Ceiling light fixtures
+  ctx.fillStyle = '#1c1c38';
+  for (let i = 0; i < 3; i++) {
+    const lx = 280 + i * 170;
+    ctx.fillRect(lx - 30, 80, 60, 18);
+    ctx.fillStyle = '#252545';
+    ctx.fillRect(lx - 15, 95, 30, 40);
+    ctx.fillStyle = '#f1c40f11';
+    ctx.beginPath();
+    ctx.ellipse(lx, 130, 40, 15, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#1c1c38';
+  }
+
+  // Side walls
+  ctx.fillStyle = '#181830';
+  ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(200, 150); ctx.lineTo(200, 420); ctx.lineTo(0, H); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(W, 0); ctx.lineTo(700, 150); ctx.lineTo(700, 420); ctx.lineTo(W, H); ctx.fill();
+
+  // Back wall
+  ctx.fillStyle = '#1e1e3a';
+  ctx.fillRect(200, 150, 500, 270);
+
+  // Back wall grid
+  ctx.strokeStyle = '#252548';
+  ctx.lineWidth = 1;
+  for (let i = 1; i < 5; i++) {
+    const lx = 200 + i * 100;
+    ctx.beginPath();
+    ctx.moveTo(lx, 155); ctx.lineTo(lx, 415);
+    ctx.stroke();
+  }
+  for (let i = 1; i < 4; i++) {
+    const ly = 150 + i * 68;
+    ctx.beginPath();
+    ctx.moveTo(205, ly); ctx.lineTo(695, ly);
+    ctx.stroke();
+  }
+
+  // Floor
+  ctx.fillStyle = '#1a1a32';
+  ctx.beginPath();
+  ctx.moveTo(0, H); ctx.lineTo(W, H); ctx.lineTo(700, 420); ctx.lineTo(200, 420);
+  ctx.fill();
+
+  // Floor grid
+  ctx.strokeStyle = '#252548';
+  ctx.lineWidth = 1;
+  const vpX = 450, vpY = 285;
+  for (let i = 0; i <= 12; i++) {
+    const bx = i * (W / 12);
+    ctx.beginPath();
+    ctx.moveTo(bx, H);
+    ctx.lineTo(200 + (bx / W) * 500, 420);
+    ctx.stroke();
+  }
+  for (let i = 1; i <= 8; i++) {
+    const t = i / 9;
+    const perspectiveY = 420 + (H - 420) * (1 - t * t);
+    const lx = 200 + (vpX - 200) * t * t;
+    const rx = 700 - (700 - vpX) * t * t;
+    ctx.beginPath();
+    ctx.moveTo(lx, perspectiveY);
+    ctx.lineTo(rx, perspectiveY);
+    ctx.stroke();
+  }
+
+  // Shooting bench
+  ctx.fillStyle = '#252540';
+  ctx.fillRect(0, 470, W, 30);
+  ctx.fillStyle = '#2d2d50';
+  ctx.fillRect(0, 465, W, 8);
+
+  // Ammo box
+  ctx.fillStyle = '#3a3a55';
+  ctx.fillRect(400, 440, 40, 28);
+  ctx.strokeStyle = '#4a4a65';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(400, 440, 40, 28);
+  ctx.fillStyle = '#f1c40f';
+  ctx.font = '9px "Courier New"';
+  ctx.textAlign = 'center';
+  ctx.fillText('AMMO', 420, 458);
+}
+
+// Target Spawning
+function getRandomTargetPos() {
+  const zones = [
+    { x: [240, 360], y: [170, 210], r: [14, 18] },
+    { x: [360, 540], y: [170, 210], r: [14, 18] },
+    { x: [540, 660], y: [170, 210], r: [14, 18] },
+    { x: [250, 380], y: [210, 260], r: [16, 22] },
+    { x: [380, 520], y: [210, 260], r: [16, 22] },
+    { x: [520, 650], y: [210, 260], r: [16, 22] },
+    { x: [230, 360], y: [260, 310], r: [20, 26] },
+    { x: [360, 540], y: [260, 310], r: [20, 26] },
+    { x: [540, 670], y: [260, 310], r: [20, 26] },
+    { x: [240, 390], y: [310, 360], r: [24, 30] },
+    { x: [390, 510], y: [310, 360], r: [24, 30] },
+    { x: [510, 660], y: [310, 360], r: [24, 30] },
+  ];
+  const zone = zones[Math.floor(Math.random() * zones.length)];
+  const rx = zone.x[0] + Math.random() * (zone.x[1] - zone.x[0]);
+  const ry = zone.y[0] + Math.random() * (zone.y[1] - zone.y[0]);
+  const rr = zone.r[0] + Math.random() * (zone.r[1] - zone.r[0]);
+  return { x: rx, y: ry, r: rr };
+}
+
+function getTargetType() {
+  const r = Math.random();
+  if (G.round === 1) {
+    return r < 0.80 ? 'standard' : 'moving';
+  } else if (G.round === 2) {
+    if (r < 0.55) return 'standard';
+    if (r < 0.80) return 'moving';
+    return 'bonus';
+  } else if (G.round === 3) {
+    if (r < 0.45) return 'standard';
+    if (r < 0.70) return 'moving';
+    if (r < 0.88) return 'bonus';
+    return 'penalty';
+  } else {
+    if (r < 0.38) return 'standard';
+    if (r < 0.60) return 'moving';
+    if (r < 0.78) return 'bonus';
+    return 'penalty';
+  }
+}
+
+function spawnTarget() {
+  const pos = getRandomTargetPos();
+  const type = getTargetType();
+  G.targets.push(new Target(pos.x, pos.y, pos.r, type));
+}
+
+// Shooting Logic
+function shoot() {
+  if (G.state !== 'playing') return;
+  if (G.reloading) return;
+  if (G.ammo <= 0) {
+    startReload();
+    return;
+  }
+
+  G.ammo--;
+  G.totalShots++;
+  G.roundShots++;
+  sfxShoot();
+  G.shakeAmount = Math.max(G.shakeAmount, 2.5);
+  G.flashAlpha = 0.15;
+
+  const mx = G.mouseX;
+  const my = G.mouseY;
+  let hitTarget = null;
+
+  for (let i = G.targets.length - 1; i >= 0; i--) {
+    const t = G.targets[i];
+    if (t.alive && t.hitTest(mx, my)) {
+      hitTarget = t;
+      break;
+    }
+  }
+
+  if (hitTarget) {
+    if (hitTarget.type === 'penalty') {
+      G.comboCount = 0;
+      G.comboMult = 1;
+      G.score = Math.max(0, G.score + hitTarget.points);
+      G.totalHits++;
+      G.roundHits++;
+      sfxPenalty();
+      G.popups.push(new Popup(hitTarget.x, hitTarget.y - 10, hitTarget.points.toString(), '#e74c3c', 0.9));
+      G.shakeAmount = Math.max(G.shakeAmount, 5);
+    } else {
+      G.comboCount++;
+      G.totalHits++;
+      G.roundHits++;
+      if (G.comboCount > G.maxCombo) G.maxCombo = G.comboCount;
+
+      if (G.comboCount >= 12) G.comboMult = 5;
+      else if (G.comboCount >= 9) G.comboMult = 4;
+      else if (G.comboCount >= 6) G.comboMult = 3;
+      else if (G.comboCount >= 3) G.comboMult = 2;
+      else G.comboMult = 1;
+
+      const pts = hitTarget.points * G.comboMult;
+      G.score += pts;
+
+      if (hitTarget.type === 'bonus') sfxBonus();
+      else { sfxHit(); if (G.comboMult > 1) sfxCombo(G.comboMult); }
+
+      const popText = G.comboMult > 1 ? '+' + pts + ' x' + G.comboMult : '+' + pts;
+      const popColor = G.comboMult >= 3 ? '#f39c12' : '#ecf0f1';
+      G.popups.push(new Popup(hitTarget.x, hitTarget.y - 10, popText, popColor, 0.9));
+    }
+    hitTarget.die(true);
+  } else {
+    G.comboCount = 0;
+    G.comboMult = 1;
+    sfxMiss();
+    G.shakeAmount = Math.max(G.shakeAmount, 3);
+  }
+
+  updateAmmoUI();
+}
+
+function startReload() {
+  if (G.reloading || G.ammo === G.maxAmmo) return;
+  G.reloading = true;
+  G.reloadTimer = G.reloadDuration;
+  sfxReload();
+  updateAmmoUI();
+}
+
+function finishReload() {
+  G.ammo = G.maxAmmo;
+  G.reloading = false;
+  updateAmmoUI();
+}
+
+// Round Management
+function startRound(r) {
+  G.round = r;
+  G.roundTimer = G.roundTime;
+  G.targets = [];
+  G.particles = [];
+  G.popups = [];
+  G.comboCount = 0;
+  G.comboMult = 1;
+  G.roundShots = 0;
+  G.roundHits = 0;
+  G.ammo = G.maxAmmo;
+  G.reloading = false;
+  G.spawnTimer = 0;
+  G.maxTargets = 3 + Math.floor((r - 1) * 0.75);
+  G.spawnInterval = Math.max(0.7, 1.6 - (r - 1) * 0.18);
+  G.state = 'playing';
+  sfxRoundStart();
+  updateAmmoUI();
+  updateUI();
+  hideMessage();
+}
+
+function endRound() {
+  G.state = 'roundEnd';
+  const accuracy = G.roundShots > 0 ? Math.round((G.roundHits / G.roundShots) * 100) : 0;
+
+  if (G.round >= G.maxRounds) {
+    G.state = 'gameOver';
+    const totalAcc = G.totalShots > 0 ? Math.round((G.totalHits / G.totalShots) * 100) : 0;
+    showMessage(
+      'GAME OVER\n\nFinal Score: ' + G.score + '\nAccuracy: ' + totalAcc + '%\nBest Combo: ' + G.maxCombo + 'x',
+      true
+    );
+  } else {
+    showMessage(
+      'ROUND ' + G.round + ' COMPLETE\n\nScore: ' + G.score + '\nAccuracy: ' + accuracy + '%\nBest Combo: ' + G.maxCombo + 'x',
+      false
+    );
+  }
+}
+
+// UI Updates
+function updateAmmoUI() {
+  let html = '';
+  for (let i = 0; i < G.maxAmmo; i++) {
+    html += '<div class="bullet-dot ' + (i < G.ammo ? 'loaded' : 'spent') + '"></div>';
+  }
+  $ammo.innerHTML = html;
+  $reload.className = G.ammo === 0 && !G.reloading ? 'visible' : '';
+}
+
+function updateUI() {
+  $score.textContent = 'SCORE: ' + G.score;
+  $timer.textContent = formatTime(G.roundTimer);
+
+  if (G.comboMult > 1) {
+    $combo.textContent = 'COMBO x' + G.comboMult;
+    $combo.className = 'visible';
+  } else if (G.comboCount > 0) {
+    $combo.textContent = G.comboCount + ' HITS';
+    $combo.className = 'visible';
+  } else {
+    $combo.className = '';
+  }
+
+  $timer.className = G.roundTimer <= 10 ? 'urgent' : '';
+  $round.textContent = 'ROUND ' + G.round + ' / ' + G.maxRounds;
+
+  const acc = G.totalShots > 0 ? Math.round((G.totalHits / G.totalShots) * 100) : 0;
+  $acc.textContent = 'ACC: ' + acc + '%';
+}
+
+function showMessage(text, isGameOver) {
+  const btnHtml = isGameOver
+    ? '<button onclick="restartGame()">PLAY AGAIN</button>'
+    : '<button onclick="startRound(G.round + 1)">NEXT ROUND</button>';
+  $msg.innerHTML = text.replace(/\n/g, '<br>') + btnHtml;
+  $msg.className = 'visible';
+}
+
+function hideMessage() { $msg.className = ''; }
+
+function formatTime(s) {
+  const min = Math.floor(s / 60);
+  const sec = Math.floor(s % 60);
+  return min + ':' + (sec < 10 ? '0' : '') + sec;
+}
+
+function restartGame() {
+  G.score = 0;
+  G.totalShots = 0;
+  G.totalHits = 0;
+  G.maxCombo = 0;
+  G.round = 1;
+  startRound(1);
+}
+
+// Crosshair
+function drawCrosshair() {
+  const cx = G.mouseX;
+  const cy = G.mouseY;
+  const gap = G.reloading ? 14 : 8;
+  const len = G.reloading ? 18 : 14;
+
+  ctx.strokeStyle = '#ecf0f1';
+  ctx.lineWidth = 2;
+
+  ctx.beginPath();
+  ctx.moveTo(cx - len - gap, cy);
+  ctx.lineTo(cx - gap, cy);
+  ctx.moveTo(cx + gap, cy);
+  ctx.lineTo(cx + len + gap, cy);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - len - gap);
+  ctx.lineTo(cx, cy - gap);
+  ctx.moveTo(cx, cy + gap);
+  ctx.lineTo(cx, cy + len + gap);
+  ctx.stroke();
+
+  ctx.fillStyle = '#e74c3c';
+  ctx.beginPath();
+  ctx.arc(cx, cy, 1.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  if (G.reloading) {
+    const progress = 1 - G.reloadTimer / G.reloadDuration;
+    ctx.strokeStyle = '#f1c40f';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 16, -Math.PI / 2, -Math.PI / 2 + progress * Math.PI * 2);
+    ctx.stroke();
+  }
+}
+
+// Main Game Loop
+let lastTime = 0;
+
+function gameLoop(timestamp) {
+  requestAnimationFrame(gameLoop);
+
+  let dt = (timestamp - lastTime) / 1000;
+  if (dt <= 0 || dt > 0.1) dt = 0.016;
+  lastTime = timestamp;
+
+  update(dt);
+  render();
+}
+
+function update(dt) {
+  G.particles = G.particles.filter(p => p.update(dt));
+  G.popups = G.popups.filter(p => p.update(dt));
+  G.shakeAmount *= G.shakeDecay;
+  if (G.shakeAmount < 0.1) G.shakeAmount = 0;
+  G.flashAlpha *= 0.9;
+  if (G.flashAlpha < 0.01) G.flashAlpha = 0;
+
+  if (G.state === 'playing') {
+    G.roundTimer -= dt;
+    if (G.roundTimer <= 0) {
+      G.roundTimer = 0;
+      endRound();
+      updateUI();
+      return;
+    }
+
+    if (G.reloading) {
+      G.reloadTimer -= dt;
+      if (G.reloadTimer <= 0) finishReload();
+    }
+
+    G.spawnTimer += dt;
+    if (G.spawnTimer >= G.spawnInterval && G.targets.filter(t => t.alive).length < G.maxTargets) {
+      G.spawnTimer = 0;
+      spawnTarget();
+    }
+
+    G.targets = G.targets.filter(t => t.update(dt));
+    updateUI();
+  } else {
+    G.targets = G.targets.filter(t => t.update(dt));
+  }
+}
+
+function render() {
+  ctx.clearRect(0, 0, W, H);
+
+  const sx = G.shakeAmount * (Math.random() - 0.5) * 2;
+  const sy = G.shakeAmount * (Math.random() - 0.5) * 2;
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  drawScene();
+
+  for (const t of G.targets) t.draw(ctx);
+  for (const p of G.particles) p.draw(ctx);
+  for (const p of G.popups) p.draw(ctx);
+
+  ctx.restore();
+
+  drawCrosshair();
+
+  if (G.flashAlpha > 0.01) {
+    ctx.fillStyle = 'rgba(255, 255, 200, ' + G.flashAlpha + ')';
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  if (G.state === 'title') {
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#ecf0f1';
+    ctx.font = '38px "Courier New", monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('SHOOTING RANGE', W / 2, 220);
+    ctx.font = '15px "Courier New", monospace';
+    ctx.fillStyle = '#7f8c8d';
+    ctx.fillText('Target Practice Simulator', W / 2, 260);
+    ctx.fillStyle = '#f1c40f';
+    ctx.font = '18px "Courier New", monospace';
+    ctx.fillText('CLICK TO START', W / 2, 330);
+    ctx.fillStyle = '#555';
+    ctx.font = '13px "Courier New", monospace';
+    ctx.fillText('Aim with mouse  •  Click to shoot  •  R to reload', W / 2, 370);
+    ctx.fillText("5 rounds  •  45 seconds each  •  Don't shoot white targets!", W / 2, 395);
+  }
+}
+
+// Input Handling
+canvas.addEventListener('mousemove', (e) => {
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = W / rect.width;
+  const scaleY = H / rect.height;
+  G.mouseX = (e.clientX - rect.left) * scaleX;
+  G.mouseY = (e.clientY - rect.top) * scaleY;
+});
+
+canvas.addEventListener('click', (e) => {
+  initAudio();
+  if (G.state === 'title') {
+    startRound(1);
+    return;
+  }
+  if (G.state === 'playing') {
+    shoot();
+  }
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'r' || e.key === 'R') {
+    initAudio();
+    if (G.state === 'playing' && G.ammo < G.maxAmmo && !G.reloading) {
+      startReload();
+    }
+  }
+});
+
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+
+function handleResize() {
+  const wrapper = document.getElementById('game-wrapper');
+  const maxW = Math.min(window.innerWidth, 900);
+  const maxH = Math.min(window.innerHeight, 600);
+  const scale = Math.min(maxW / 900, maxH / 600);
+  wrapper.style.width = (900 * scale) + 'px';
+  wrapper.style.height = (600 * scale) + 'px';
+}
+window.addEventListener('resize', handleResize);
+handleResize();
+
+function init() {
+  updateAmmoUI();
+  updateUI();
+  G.state = 'title';
+}
+
+init();
+requestAnimationFrame(gameLoop);
+
+console.log('Shooting Range ready!');
+console.log('Aim with mouse, click to shoot');
+console.log('Press R to reload');
+console.log('Red=10pts  Blue=20pts  Gold=50pts  White=PENALTY');
+</script>
+</body>
+</html>
